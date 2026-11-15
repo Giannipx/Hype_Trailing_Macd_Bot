@@ -649,7 +649,8 @@ def run_backtest(candles, trend_candles, symbol, hl_util,
 
                 # Ingresso LONG (solo se FLAT)
                 elif wallet.side == "FLAT":
-                    oversold_reversal = (rsi_v < 28.0)
+                    trend_adx_val = _trend_info.get("adx") if _trend_info else None
+                    oversold_reversal = (rsi_v < 28.0 and (trend_adx_val is None or trend_adx_val < 30.0))
                     if rsi_v < 55 and (trend_bullish or oversold_reversal) and wallet.cash_usd > 10:
                         equity = wallet.equity(price)
                         risk_amount_usd = equity * max_loss_pct

@@ -26,6 +26,7 @@ class StopTrail:
         self.running = False
         self.max_duration = float(max_duration) if max_duration is not None else 900.0
         self.max_drop_mult = float(max_drop_mult) if max_drop_mult is not None else 3.0
+        self.last_crono_log = time.time()
         self.initial_price = self.data_binance.get_price(self.market)
         self.stoploss = self.initialize_stop()
         self.wallet()
@@ -246,6 +247,33 @@ class StopTrail:
                         )
                         self.running = False
                         break
+
+                elif self.type in ("sell", "cover"):
+                    elapsed = time.time() - self.start_time
+                    if self.max_duration > 0 and elapsed > self.max_duration:
+                        print("++++++++++++++++++++++++++++++++++++++++++")
+                        print(
+                            "TRAIL %s CONCLUSO: timeout %.0fs superato. Uscita da trailing stop."
+                            % (self.type.upper(), self.max_duration)
+                        )
+                        self.wallet_binance.cronoMacdString(
+                            "TRAIL %s TIMEOUT (%.0fs superati) | Prezzo: %.4f | Stop: %.4f | Torno al loop principale"
+                            % (self.type.upper(), self.max_duration, self.price, self.stoploss)
+                        )
+                        self.running = False
+                        break
+
+                    # Heartbeat periodico (ogni 60 minuti) per evitare buchi nei log orari
+                    now_ts = time.time()
+                    if (now_ts - self.last_crono_log) >= 3600.0:
+                        elapsed_h = int((now_ts - self.start_time) // 3600)
+                        elapsed_m = int(((now_ts - self.start_time) % 3600) // 60)
+                        diff_pnl = (self.priceMin - self.price) if self.type == "cover" else (self.price - self.priceMin)
+                        self.wallet_binance.cronoMacdString(
+                            "TRAIL %s IN CORSO (%dh %dm) | Prezzo: %.4f | Stop: %.4f | Entry: %.4f | PnL latente: %+.4f"
+                            % (self.type.upper(), elapsed_h, elapsed_m, self.price, self.stoploss, self.priceMin, diff_pnl)
+                        )
+                        self.last_crono_log = now_ts
 
                 self.print_status()
                 self.update_stop()

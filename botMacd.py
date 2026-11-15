@@ -53,6 +53,7 @@ class CryptoBot:
         trend_flip_exit="n",
         time_stop_minutes=60.0,
         enable_short="n",
+        trail_exit_timeout=0.0,
     ):
         # Wallet / ordini
         self.wallet_binance = Hyperliquid(
@@ -136,6 +137,11 @@ class CryptoBot:
             float(trail_buy_timeout)
             if trail_buy_timeout is not None
             else 900.0
+        )
+        self.trail_exit_timeout = (
+            float(trail_exit_timeout)
+            if trail_exit_timeout is not None
+            else 0.0
         )
         self.trend_flip_exit = str(trend_flip_exit).strip().lower()
         self.time_stop_seconds = float(time_stop_minutes) * 60.0 if time_stop_minutes else 3600.0
@@ -1568,6 +1574,7 @@ class CryptoBot:
                                     self.market, "sell", self.stopSize, self.interval, self.multiSize,
                                     self.stableBot, self.percCoin, self.real, self.stoplossorder,
                                     self.wallet_binance, self.data_binance,
+                                    max_duration=self.trail_exit_timeout,
                                 )
                                 task.run()
                                 self.wallet()
@@ -1644,6 +1651,7 @@ class CryptoBot:
                                     self.market, "cover", self.stopSize, self.interval, self.multiSize,
                                     self.stableBot, self.percCoin, self.real, self.stoplossorder,
                                     self.wallet_binance, self.data_binance,
+                                    max_duration=self.trail_exit_timeout,
                                 )
                                 task.run()
                                 self.wallet()
@@ -1665,7 +1673,20 @@ class CryptoBot:
                             # --------------------------------------
                             # TREND 15m OPPURE SNIPER OVERSOLD (<28)
                             # --------------------------------------
-                            oversold_reversal = (self.last_rsi < 28.0)
+                            # Sniper oversold attivo solo se il trend ribassista non è estremo (ADX < 30.0)
+                            oversold_reversal = (
+                                self.last_rsi < 28.0
+                                and (self.trend_adx is None or self.trend_adx < 30.0)
+                            )
+                            if self.last_rsi < 28.0 and not oversold_reversal:
+                                print(
+                                    "SNIPER OVERSOLD BLOCCATO: RSI %.2f < 28 ma trend ribassista forte (ADX %.1f >= 30.0)"
+                                    % (self.last_rsi, (self.trend_adx or 0.0))
+                                )
+                                self.data_binance.cronoMacdString(
+                                    "SNIPER OVERSOLD BLOCCATO | RSI %.2f < 28 ma ADX %.1f >= 30.0 (trend ribassista forte)"
+                                    % (self.last_rsi, (self.trend_adx or 0.0))
+                                )
                             if not (self.trend_bullish or oversold_reversal):
                                 print(
                                     "TREND FILTER [NO BUY]"

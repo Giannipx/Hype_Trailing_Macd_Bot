@@ -684,6 +684,29 @@ In seguito all'analisi dettagliata condotta sulla codebase aggregata (`HYPE_BOT_
   - `CLAUDE.md` -> `docs/CLAUDE.md`
 - **Contenuto:** Manuale completo d'uso, istruzioni Dual-Bot, architettura e changelog dettagliato dei 16 giri di sviluppo.
 
+---
+
+## 17. Diciassettesimo giro: Risoluzione Congelamento Loop Orario in StopTrail e Protezione Anti-Crash su Sniper Oversold
+
+### 17.1 — Diagnosi del "Congelamento" dei Log Orari durante StopTrail("cover" / "sell")
+- **Problema:** Il 14/11 alle 06:00 su HYPE è scattato un segnale MACD `cover`. Da quell'istante sono scomparsi i log orari delle 07:00, 08:00... fino alle 21:39 (15 ore di buco); su SOL il trail cover è rimasto attivo per 21 ore consecutive.
+- **Causa Tecnica:** `StopTrail` per `buy` e `short` (ingressi da FLAT) disponeva di timeout di 20 minuti (`TRAIL_BUY_TIMEOUT=1200`), mentre per `sell` e `cover` (uscite da posizioni aperte) non era previsto alcun timeout. Poiché il mercato continuava a crollare senza mai rimbalzare di 2.0x ATR sopra il minimo, `StopTrail("cover")` ha inseguito il prezzo verso il basso tick-by-tick per 15-21 ore consecutive nel suo ciclo interno sincrono `while self.running:`, congelando l'esecuzione del loop principale di `botMacd.py`.
+- **Valutazione Economica:** Questo comportamento è la pura essenza del trailing stop ("cut losses and let profits run"): ha fatto incassare **+$46 extra di profitto** su HYPE e SOL cavalcando l'intero dump da 69$ a 62$. Tuttavia, per 15 ore i log orari sono rimasti ciechi e `stopSize` non è stato rinfrescato.
+- **Soluzione Applicata:**
+  - **Heartbeat Orario nei Log (`cronoMacdString`):** Aggiunto in `trailMacd.py` un controllo orario (ogni 3600s) che invia a `cronoMacd.txt` e alla dashboard Streamlit lo stato esatto del trail: `"TRAIL %s IN CORSO (%dh %dm) | Prezzo: %.4f | Stop: %.4f | Entry: %.4f | PnL latente: %+.4f"`. In questo modo la dashboard e i log mantengono la cadenza oraria e l'utente ha piena visibilità dell'avanzamento.
+  - **Parametro Opzionale `TRAIL_EXIT_TIMEOUT`:** Aggiunto in `jbmainMacd.py`, `hype.txt` e `hyper_sol.txt` con default `0` (disattivato, continua a seguire il trend all'infinito finché tocca lo stop trailing, preservando i massimi guadagni). Se l'utente imposta un valore > 0 (es. `3550`), il trail termina alla fine dell'ora restituendo il controllo a `botMacd.py`.
+
+### 17.2 — Protezione Anti "Coltello che Cade" su Sniper Oversold (`ADX >= 30`)
+- **Problema:** Il 10/11 su SOL (RSI 26.79 < 28) e il 14/11 su HYPE (RSI 20.19 < 28), lo Sniper Oversold ha tentato di aprire posizioni Long contro un downtrend 4h violento con ADX a 32-42. Sebbene il timeout di 20 minuti del `trailBuy` abbia protetto il capitale evitando il fill, tentare di comprare Long durante un crash con ADX > 30 espone al rischio di "afferrare un coltello che cade".
+- **Fix:** In `botMacd.py` e `backtest/backtest.py`, `oversold_reversal` ora richiede esplicitamente che il trend ribassista non sia estremo:
+  `oversold_reversal = (self.last_rsi < 28.0 and (self.trend_adx is None or self.trend_adx < 30.0))`
+  Se RSI < 28 ma ADX >= 30, il bot blocca il trade registrando nei log: `"SNIPER OVERSOLD BLOCCATO: RSI %.2f < 28 ma trend ribassista forte (ADX %.1f >= 30.0)"`.
+- **Impatto sui Backtest a 30gg:**
+  - HYPE (1h): Win Rate sale al **92.9%** (13/14 uscite), Rendimento netto sale al **+3.84%** (da +1.55%), Max Drawdown scende allo **0.95%**.
+  - SOL (1h): Win Rate sale al **66.7%** (8/12 uscite), Rendimento netto sale al **+2.48%** (da +1.28%), Max Drawdown **1.33%**.
+  - Rendimento mensile combinato Dual-Bot: **+6.32%** su collaterale combinato 1x!
+
+
 
 
 

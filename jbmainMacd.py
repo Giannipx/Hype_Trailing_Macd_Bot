@@ -42,6 +42,9 @@ def main(options):
     # Timeout di invalidazione del trailing BUY in secondi (default: 1200s = 20m)
     trail_buy_timeout = float(myObject.get('TRAIL_BUY_TIMEOUT', 1200.0))
 
+    # Timeout opzionale per trailing SELL e COVER (default: 0 = infinito con heartbeat orario)
+    trail_exit_timeout = float(myObject.get('TRAIL_EXIT_TIMEOUT', 0.0))
+
     # Chiusura forzata se trend 15m gira bearish (default: n)
     trend_flip_exit = str(myObject.get('TREND_FLIP_EXIT', 'n')).strip().lower()
 
@@ -59,7 +62,7 @@ def main(options):
                      hard_stop_atr_mult=hard_stop_atr_mult, adx_threshold=adx_threshold,
                      trail_buy_timeout=trail_buy_timeout, trend_flip_exit=trend_flip_exit,
                      time_stop_minutes=time_stop_minutes, enable_short=enable_short,
-                     trend_timeframe=trend_timeframe)
+                     trend_timeframe=trend_timeframe, trail_exit_timeout=trail_exit_timeout)
     bot.run()
 
 if __name__ == "__main__":
