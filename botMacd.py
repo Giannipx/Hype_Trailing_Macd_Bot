@@ -54,6 +54,7 @@ class CryptoBot:
         time_stop_minutes=60.0,
         enable_short="n",
         trail_exit_timeout=0.0,
+        range_mode="n",
     ):
         # Wallet / ordini
         self.wallet_binance = Hyperliquid(
@@ -91,6 +92,10 @@ class CryptoBot:
         self.buyStopSize = round(stopSize * 0.6, 4)  # valore iniziale più reattivo per BUY
         self.shortStopSize = round(stopSize * 0.6, 4)  # valore iniziale più reattivo per SHORT
         self.enable_short = (str(enable_short).strip().lower() == "y")
+        self.range_mode = (str(range_mode).strip().lower() == "y")
+        self.range_trade_tp = None
+        self.range_trade_sl = None
+        self.last_closes = []
         self.position_side = "FLAT"
         self.max_loss_pct = (
             self.MAX_LOSS_PCT
@@ -167,12 +172,17 @@ class CryptoBot:
 
         # Ripristino stato runtime salvato (resilienza a crash/riavvio)
         saved_tp, saved_time = self.wallet_binance.load_trade_state()
+        saved_range_tp, saved_range_sl = self.wallet_binance.load_range_state()
         if self.position_side != "FLAT":
             self.take_profit_hit = saved_tp
             self.entry_time = saved_time
+            self.range_trade_tp = saved_range_tp
+            self.range_trade_sl = saved_range_sl
             self.buy_entries = 1
             self.buy_armed = False
-            if self.take_profit_hit:
+            if self.range_trade_tp is not None:
+                print("RIPRISTINO STATO: Trade Range attivo (TP: %.4f | SL: %.4f)." % (self.range_trade_tp, self.range_trade_sl or 0.0))
+            elif self.take_profit_hit:
                 print("RIPRISTINO STATO: Take Profit Parziale già eseguito in precedenza. Stop a Break-Even attivo.")
 
     # ==========================================================
@@ -283,6 +293,10 @@ class CryptoBot:
             )
         )
         print("Filtro RSI:        buy < 55 (sniper < 28) | sell > 40")
+        print(
+            "Modalità Range:    %s"
+            % ("attiva (Bollinger 20,2 + RSI su mercato piatto)" if self.range_mode else "non attiva")
+        )
         print(
             "Trend filter:      %s Price > EMA200 & >= SMA20 + ADX >= %.1f"
             % (self.trend_timeframe, self.adx_threshold)
@@ -430,6 +444,162 @@ class CryptoBot:
         )
 
         return self.trend_bullish
+
+    # ==========================================================
+    # MODALITA' RANGE / MEAN-REVERSION (Bollinger + RSI)
+    # ==========================================================
+    def check_range_trade(self):
+        """Gestisce TP 100% e Hard Stop di un trade Range aperto.
+        Ritorna True se la posizione è un trade Range (così il loop salta
+        le logiche trend-following finché resta aperto)."""
+        if self.range_trade_tp is None or self.range_trade_sl is None:
+            return False
+
+        if self.cryptoCoin <= 0 or self.position_side == "FLAT":
+            self.range_trade_tp = None
+            self.range_trade_sl = None
+            self.wallet_binance.save_trade_state(False, None, None, None)
+            return False
+
+        coin_symbol = self.market.split("/")[0]
+        amount = self.wallet_binance.round_size(coin_symbol, self.cryptoCoin)
+        if amount <= 0:
+            return True
+
+        exit_reason = None
+        if self.position_side == "LONG":
+            if self.price <= self.range_trade_sl:
+                exit_reason = "RANGE HARD STOP LONG"
+            elif self.price >= self.range_trade_tp:
+                exit_reason = "RANGE TAKE PROFIT LONG 100%"
+        elif self.position_side == "SHORT":
+            if self.price >= self.range_trade_sl:
+                exit_reason = "RANGE HARD STOP SHORT"
+            elif self.price <= self.range_trade_tp:
+                exit_reason = "RANGE TAKE PROFIT SHORT 100%"
+
+        if not exit_reason:
+            print(
+                "RANGE %s ATTIVO | Prezzo: %.4f | TP: %.4f | SL: %.4f"
+                % (self.position_side, self.price, self.range_trade_tp, self.range_trade_sl)
+            )
+            return True
+
+        if self.real == "y" and self.stoplossorder == "y":
+            try:
+                self.wallet_binance.elimina_ordine(self.market)
+            except Exception as e:
+                print("Avviso cancellazione SL Range: %s" % e)
+
+        if self.position_side == "LONG":
+            res = self.wallet_binance.sell(self.market, amount, self.price)
+        else:
+            res = self.wallet_binance.close_short(self.market, amount, self.price)
+
+        if not isinstance(res, dict) or not res.get("filled"):
+            err = res.get("error") if isinstance(res, dict) else "risposta ordine assente"
+            print("%s NON ESEGUITO: %s" % (exit_reason, err))
+            self.data_binance.cronoMacdString("%s NON ESEGUITO | %s" % (exit_reason, err))
+            return True
+
+        fill_px = res.get("fill_price", self.price)
+        pnl = res.get("pnl", 0.0)
+        fee = res.get("fee", 0.0)
+        self.data_binance.cronoMacdString(
+            "%s | Fill %.4f | PnL %.4f | Fee %.4f"
+            % (exit_reason, fill_px, pnl, fee)
+        )
+        print("%s ESEGUITO | Fill %.4f | PnL %.4f" % (exit_reason, fill_px, pnl))
+
+        self.wallet()
+        self.buy_entries = 0
+        self.buy_armed = True
+        self.previous_histogram = None
+        self.entry_time = None
+        self.take_profit_hit = False
+        self.range_trade_tp = None
+        self.range_trade_sl = None
+        self.wallet_binance.save_trade_state(False, None, None, None)
+        return True
+
+    def try_open_range_trade(self):
+        """Apre un trade Mean-Reversion (Bollinger 20,2 + RSI) quando il mercato
+        è in regime piatto (né bullish né bearish oppure ADX < 18)."""
+        if not self.range_mode or self.position_side != "FLAT":
+            return False
+        if not self.last_closes or self.last_rsi is None or self.atr is None:
+            return False
+        if self.stableCoin <= 10 or not self.can_open_buy():
+            return False
+
+        is_range_regime = (
+            (not self.trend_bullish and not self.trend_bearish)
+            or (self.trend_adx is not None and self.trend_adx < 18.0)
+        )
+        if not is_range_regime:
+            return False
+
+        bb_u, bb_m, bb_l = indicators.bollinger_bands(self.last_closes, period=20, num_std=2.0)
+        if bb_m is None or self.price <= 0:
+            return False
+
+        equity = self.get_equity()
+        stop_dist = max(self.price * self.max_loss_pct, self.atr * 1.8)
+        coins = (equity * self.max_loss_pct) / stop_dist if stop_dist > 0 else 0
+        target_usd = min(coins * self.price, equity * self.percStable, self.stableCoin * 0.95)
+        amount = self.wallet_binance.usd_to_size(self.market, target_usd, self.price)
+        if amount <= 0 or (amount * self.price) <= 10:
+            return False
+
+        side_action = None
+        if bb_l is not None and self.price <= bb_l and self.last_rsi < 35.0 and (bb_m - self.price) / self.price >= 0.008:
+            side_action = "BUY"
+        elif self.enable_short and bb_u is not None and self.price >= bb_u and self.last_rsi > 65.0 and (self.price - bb_m) / self.price >= 0.008:
+            side_action = "SHORT"
+
+        if not side_action:
+            return False
+
+        if side_action == "BUY":
+            res = self.wallet_binance.buy(self.market, amount, self.price)
+        else:
+            res = self.wallet_binance.open_short(self.market, amount, self.price)
+
+        if not isinstance(res, dict) or not res.get("filled"):
+            err = res.get("error") if isinstance(res, dict) else "risposta ordine assente"
+            print("RANGE %s NON ESEGUITO: %s" % (side_action, err))
+            self.data_binance.cronoMacdString("RANGE %s NON ESEGUITO | %s" % (side_action, err))
+            return False
+
+        fill_px = res.get("fill_price", self.price)
+        fee = res.get("fee", 0.0)
+        self.range_trade_tp = bb_m
+        self.range_trade_sl = (fill_px - stop_dist) if side_action == "BUY" else (fill_px + stop_dist)
+
+        self.wallet()
+        self.buy_entries = 1
+        self.buy_armed = False
+        self.entry_time = time.time()
+        self.take_profit_hit = False
+        self.wallet_binance.save_trade_state(False, self.entry_time, self.range_trade_tp, self.range_trade_sl)
+        self.wallet_binance.write_ciclostart(self.priceMin)
+
+        if self.real == "y" and self.stoplossorder == "y":
+            if side_action == "BUY":
+                self.wallet_binance.crea_ordine_sell_stop(self.market, amount, self.range_trade_sl, self.range_trade_sl)
+            else:
+                self.wallet_binance.crea_ordine_buy_stop(self.market, amount, self.range_trade_sl, self.range_trade_sl)
+
+        self.data_binance.cronoMacdString(
+            "RANGE %s | Fill %.4f | size %.4f | TP %.4f (SMA20) | SL %.4f | RSI %.2f | fee %.4f"
+            % (side_action, fill_px, amount, self.range_trade_tp, self.range_trade_sl, self.last_rsi, fee)
+        )
+        print(
+            "RANGE %s ESEGUITO | Fill %.4f | TP %.4f | SL %.4f"
+            % (side_action, fill_px, self.range_trade_tp, self.range_trade_sl)
+        )
+        self.previous_histogram = self.last_histogram
+        return True
 
     # ==========================================================
     # HARD STOP LOSS
@@ -1073,6 +1243,7 @@ class CryptoBot:
                     limit=self.limit,
                 )
                 closes = [c[4] for c in ohlcv]
+                self.last_closes = closes
 
                 min_richieste = max(
                     self.sma2_period,
@@ -1192,6 +1363,8 @@ class CryptoBot:
             # --------------------------------------------------
             # GESTIONE RISCHIO USCITE LONG E SHORT
             # --------------------------------------------------
+            if self.position_side != "FLAT" and self.check_range_trade():
+                continue
             if self.position_side == "LONG":
                 if self.check_hard_stop():
                     continue
@@ -1512,6 +1685,12 @@ class CryptoBot:
             # RIARMO SETUP
             # --------------------------------------------------
             self.rearm_buy_setup_if_needed()
+
+            # --------------------------------------------------
+            # MODALITA' RANGE (solo se attiva e mercato piatto)
+            # --------------------------------------------------
+            if self.try_open_range_trade():
+                continue
 
             # --------------------------------------------------
             # SEGNALI MACD

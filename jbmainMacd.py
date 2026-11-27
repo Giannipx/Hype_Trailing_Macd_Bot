@@ -57,12 +57,16 @@ def main(options):
     # Abilitazione modulo SHORT per mercati in trend ribassista (default: n)
     enable_short = str(myObject.get('ENABLE_SHORT', 'n')).strip().lower()
 
+    # Abilitazione modalità Range / Mean-Reversion su mercato piatto (default: n)
+    range_mode = str(myObject.get('RANGE_MODE', 'n')).strip().lower()
+
     bot = CryptoBot(symbol, stopSize, interval, timeframe, multiSize, percStable, percCoin, real, stoplossorder,
                      atr_period=atr_period, atr_mult=atr_mult, max_loss_pct=max_loss_pct,
                      hard_stop_atr_mult=hard_stop_atr_mult, adx_threshold=adx_threshold,
                      trail_buy_timeout=trail_buy_timeout, trend_flip_exit=trend_flip_exit,
                      time_stop_minutes=time_stop_minutes, enable_short=enable_short,
-                     trend_timeframe=trend_timeframe, trail_exit_timeout=trail_exit_timeout)
+                     trend_timeframe=trend_timeframe, trail_exit_timeout=trail_exit_timeout,
+                     range_mode=range_mode)
     bot.run()
 
 if __name__ == "__main__":

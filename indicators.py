@@ -109,6 +109,17 @@ def ema(closes, period):
     return _ema_series(closes, period)[-1]
 
 
+def bollinger_bands(closes, period=20, num_std=2.0):
+    """Bande di Bollinger (upper, middle, lower). (None, None, None) se dati insufficienti."""
+    if len(closes) < period:
+        return None, None, None
+    window = closes[-period:]
+    mid = sum(window) / period
+    variance = sum((x - mid) ** 2 for x in window) / period
+    std = variance ** 0.5
+    return mid + num_std * std, mid, mid - num_std * std
+
+
 def adx(candles, period=14):
     """Average Directional Index (ADX).
     candles: lista di [timestamp, open, high, low, close, volume]

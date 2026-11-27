@@ -349,22 +349,29 @@ class Hyperliquid:
         return 0.0
 
     # ---- persistenza stato trade (resilienza al riavvio) ----
-    def save_trade_state(self, take_profit_hit, entry_time):
-        """Salva take_profit_hit ed entry_time per mantenerli dopo riavvio/crash."""
+    def save_trade_state(self, take_profit_hit, entry_time, range_tp=None, range_sl=None):
+        """Salva take_profit_hit, entry_time e parametri Range per mantenerli dopo riavvio/crash."""
         if not self.exchange:
             d = self._load_paper()
             d["take_profit_hit"] = bool(take_profit_hit)
             d["entry_time"] = entry_time
+            d["range_tp"] = range_tp
+            d["range_sl"] = range_sl
             self._save_paper(d)
         else:
             state_file = self._get_bot_state_file()
             tmp = state_file + ".tmp"
             with open(tmp, "w") as f:
-                json.dump({"take_profit_hit": bool(take_profit_hit), "entry_time": entry_time}, f)
+                json.dump({
+                    "take_profit_hit": bool(take_profit_hit),
+                    "entry_time": entry_time,
+                    "range_tp": range_tp,
+                    "range_sl": range_sl,
+                }, f)
             os.replace(tmp, state_file)
 
     def load_trade_state(self):
-        """Carica lo stato del trade al riavvio."""
+        """Carica lo stato del trade al riavvio (take_profit_hit, entry_time)."""
         if not self.exchange:
             d = self._load_paper()
             return bool(d.get("take_profit_hit", False)), d.get("entry_time", None)
@@ -377,6 +384,21 @@ class Hyperliquid:
             except Exception:
                 pass
         return False, None
+
+    def load_range_state(self):
+        """Carica eventuali livelli TP/SL di un trade Range aperto prima del riavvio."""
+        if not self.exchange:
+            d = self._load_paper()
+            return d.get("range_tp", None), d.get("range_sl", None)
+        state_file = self._get_bot_state_file()
+        if os.path.exists(state_file):
+            try:
+                with open(state_file) as f:
+                    s = json.load(f)
+                    return s.get("range_tp", None), s.get("range_sl", None)
+            except Exception:
+                pass
+        return None, None
 
     # ---- wallet paper (perp: cash USDC + posizione szi) ----
     def _paper_default(self):

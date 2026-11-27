@@ -354,13 +354,15 @@ def run_backtest(candles, trend_candles, symbol, hl_util,
                  atr_period, atr_mult, stoplossorder, max_loss_pct,
                  hard_stop_atr_mult, adx_threshold=20.0,
                  trail_buy_timeout=1200.0, timeframe="5m",
-                 start_cash=1000.0, enable_short=False):
+                 start_cash=1000.0, enable_short=False, range_mode=False):
     trend_close_times = [c[6] for c in trend_candles]
     wallet = BacktestWallet(cash_usd=start_cash, sz=0.0)
     buy_entries = 0
     buy_armed = True
     previous_histogram = None
     take_profit_hit = False
+    range_trade_tp = None
+    range_trade_sl = None
 
     tf_sec = TF_SECONDS.get(timeframe, 300)
     max_buy_candles = max(1, int(round(trail_buy_timeout / tf_sec))) if trail_buy_timeout > 0 else 0
@@ -393,6 +395,56 @@ def run_backtest(candles, trend_candles, symbol, hl_util,
         price_min = wallet.get_entry_price()
         if wallet.sz <= 0:
             take_profit_hit = False
+            range_trade_tp = None
+            range_trade_sl = None
+
+        # ---- GESTIONE POSIZIONI RANGE (100% TP su SMA20 / Hard Stop stretto) ----
+        if wallet.sz > 0 and range_trade_tp is not None and range_trade_sl is not None:
+            closed_range = False
+            for p in intrabar_path(candles[i]):
+                if wallet.side == "LONG":
+                    if p <= range_trade_sl:
+                        amt = hl_util.round_size(symbol, wallet.sz)
+                        if amt > 0:
+                            actual_px = min(candles[i][1], range_trade_sl) if candles[i][1] <= range_trade_sl else range_trade_sl
+                            fee, pnl = wallet.sell(amt, actual_px)
+                            trades.append({"idx": i, "time": candles[i][0], "type": "RANGE_SL", "price": actual_px, "sz": amt, "fee": fee, "pnl": pnl})
+                            closed_range = True
+                        break
+                    elif p >= range_trade_tp:
+                        amt = hl_util.round_size(symbol, wallet.sz)
+                        if amt > 0:
+                            actual_px = max(candles[i][1], range_trade_tp) if candles[i][1] >= range_trade_tp else range_trade_tp
+                            fee, pnl = wallet.sell(amt, actual_px)
+                            trades.append({"idx": i, "time": candles[i][0], "type": "RANGE_TP", "price": actual_px, "sz": amt, "fee": fee, "pnl": pnl})
+                            closed_range = True
+                        break
+                elif wallet.side == "SHORT":
+                    if p >= range_trade_sl:
+                        amt = hl_util.round_size(symbol, wallet.sz)
+                        if amt > 0:
+                            actual_px = max(candles[i][1], range_trade_sl) if candles[i][1] >= range_trade_sl else range_trade_sl
+                            fee, pnl = wallet.close_short(amt, actual_px)
+                            trades.append({"idx": i, "time": candles[i][0], "type": "RANGE_SL", "price": actual_px, "sz": amt, "fee": fee, "pnl": pnl})
+                            closed_range = True
+                        break
+                    elif p <= range_trade_tp:
+                        amt = hl_util.round_size(symbol, wallet.sz)
+                        if amt > 0:
+                            actual_px = min(candles[i][1], range_trade_tp) if candles[i][1] <= range_trade_tp else range_trade_tp
+                            fee, pnl = wallet.close_short(amt, actual_px)
+                            trades.append({"idx": i, "time": candles[i][0], "type": "RANGE_TP", "price": actual_px, "sz": amt, "fee": fee, "pnl": pnl})
+                            closed_range = True
+                        break
+            if closed_range:
+                buy_entries = 0
+                buy_armed = True
+                range_trade_tp = None
+                range_trade_sl = None
+            equity_curve.append((candles[i][0], wallet.equity(price)))
+            previous_histogram = ind["histogram"]
+            i += 1
+            continue
 
         # ---- GESTIONE POSIZIONI (LONG o SHORT) ----
         if wallet.sz > 0 and price_min > 0:
@@ -518,6 +570,37 @@ def run_backtest(candles, trend_candles, symbol, hl_util,
                     continue
 
         equity_curve.append((candles[i][0], wallet.equity(price)))
+
+        # ---- MODALITA' RANGE / MEAN-REVERSION (Bollinger + RSI quando mercato piatto) ----
+        if range_mode and wallet.side == "FLAT" and wallet.cash_usd > 10:
+            trend_adx_val = _trend_info.get("adx") if _trend_info else None
+            is_range_regime = (not trend_bullish and not trend_bearish) or (trend_adx_val is not None and trend_adx_val < 18.0)
+            if is_range_regime:
+                closes_w = [c[4] for c in window]
+                bb_u, bb_m, bb_l = indicators.bollinger_bands(closes_w, period=20, num_std=2.0)
+                rsi_v = ind["rsi"]
+                equity = wallet.equity(price)
+                stop_dist = max(price * max_loss_pct, atr_value * 1.8)
+                coins = (equity * max_loss_pct) / stop_dist if stop_dist > 0 else 0
+                target_usd = min(coins * price, equity * perc_stable, wallet.cash_usd * 0.95)
+                amt = hl_util.round_size(symbol, target_usd / price) if price > 0 else 0
+                if amt > 0 and amt * price > 10:
+                    if bb_l is not None and price <= bb_l and rsi_v < 35.0 and (bb_m - price) / price >= 0.008:
+                        fee = wallet.buy(amt, price)
+                        range_trade_tp = bb_m
+                        range_trade_sl = price - stop_dist
+                        trades.append({"idx": i, "time": candles[i][0], "type": "RANGE_BUY", "price": price, "sz": amt, "fee": fee, "pnl": None})
+                        previous_histogram = ind["histogram"]
+                        i += 1
+                        continue
+                    elif enable_short and bb_u is not None and price >= bb_u and rsi_v > 65.0 and (price - bb_m) / price >= 0.008:
+                        fee = wallet.open_short(amt, price)
+                        range_trade_tp = bb_m
+                        range_trade_sl = price + stop_dist
+                        trades.append({"idx": i, "time": candles[i][0], "type": "RANGE_SHORT", "price": price, "sz": amt, "fee": fee, "pnl": None})
+                        previous_histogram = ind["histogram"]
+                        i += 1
+                        continue
 
         # ---- RIARMO ----
         if not buy_armed and previous_histogram is not None and ind["histogram"] < previous_histogram:
@@ -885,6 +968,7 @@ def main():
     parser.add_argument("--adx-threshold", type=float, default=None)
     parser.add_argument("--trail-buy-timeout", type=float, default=None)
     parser.add_argument("--enable-short", choices=("y", "n"), default=None)
+    parser.add_argument("--range-mode", choices=("y", "n"), default=None, help="Abilita modalita Range/Bollinger su mercato piatto (default: da file o n)")
     parser.add_argument("--trend-timeframe", default=None, help="Timeframe per trend filter (default: auto)")
     parser.add_argument("--start-cash", type=float, default=None)
     args = parser.parse_args()
@@ -908,6 +992,7 @@ def main():
     args.adx_threshold = param_value(args.adx_threshold, params, "ADX_THRESHOLD", 20.0, float)
     args.trail_buy_timeout = param_value(args.trail_buy_timeout, params, "TRAIL_BUY_TIMEOUT", 1200.0, float)
     args.enable_short = (param_value(args.enable_short, params, "ENABLE_SHORT", "n", str).lower() == "y")
+    args.range_mode = (param_value(args.range_mode, params, "RANGE_MODE", "n", str).lower() == "y")
     args.stoploss = param_value(args.stoploss, params, "STOPLOSS", "n", str).lower()
     args.interval = param_value(None, params, "INTERVAL", 4, float)
     args.trend_timeframe = param_value(args.trend_timeframe, params, "TREND_TIMEFRAME", "auto", str).strip()
@@ -984,6 +1069,7 @@ def main():
             args.hard_stop_atr_mult, adx_threshold=args.adx_threshold,
             trail_buy_timeout=args.trail_buy_timeout, timeframe=tf,
             start_cash=args.start_cash, enable_short=args.enable_short,
+            range_mode=args.range_mode,
         )
         last_price = candles[-1][4]
         tf_params = dict(strategy_params)

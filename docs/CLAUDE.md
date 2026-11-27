@@ -706,6 +706,31 @@ In seguito all'analisi dettagliata condotta sulla codebase aggregata (`HYPE_BOT_
   - SOL (1h): Win Rate sale al **66.7%** (8/12 uscite), Rendimento netto sale al **+2.48%** (da +1.28%), Max Drawdown **1.33%**.
   - Rendimento mensile combinato Dual-Bot: **+6.32%** su collaterale combinato 1x!
 
+---
+
+## 18. Diciottesimo giro: Allineamento `TRAIL_BUY_TIMEOUT=3550` su Timeframe `1h`
+
+### 18.1 — Risoluzione Annullamenti Sistematici per Timeout (1200s) in Live
+- **File:** `hype.txt`, `hyper_sol.txt`
+- **Problema:** Analizzando i log dal `15/11` al `27/11`, HYPE aveva registrato `46/46` `TRAIL SHORT ANNULLATO per timeout (1200s)` e `5/5` `TRAIL BUY ANNULLATO per timeout (1200s)`, mentre SOL `49/49` `TRAIL SHORT ANNULLATO per timeout (1200s)` (0 trade eseguiti su SOL). `TRAIL_BUY_TIMEOUT=1200` (20 minuti) era rimasto dal vecchio setup a `15m`, risultando troppo breve rispetto all'ampiezza di innesco (`1.0x ATR` su candele `1h`). Inoltre, `backtest.py` (`max(1, round(1200/3600)) = 1` candela = `3600s`) concedeva 60 minuti pieni, creando un disallineamento 3x tra backtest e live.
+- **Fix:** Impostato `TRAIL_BUY_TIMEOUT=3550` (59 minuti, 10 secondi prima della chiusura della candela oraria con margine di sicurezza) sia in `hype.txt` che in `hyper_sol.txt`, riallineando il bot live al backtest.
+
+---
+
+## 19. Diciannovesimo giro: Modalità Range / Mean-Reversion (`RANGE_MODE`) per Mercati Semipiatti
+
+### 19.1 — Implementazione `bollinger_bands` e Logica Range Live (`SOL=y`, `HYPE=n`)
+- **File:** `indicators.py`, `hl.py`, `botMacd.py`, `jbmainMacd.py`, `backtest/backtest.py`, `hype.txt`, `hyper_sol.txt`
+- **Razionale:** Nei backtest comparativi a 14gg e 30gg, l'attivazione della modalità Range su mercati piatti/misti ha ribaltato le performance di **SOL** (da `-1.94%` a `+1.31%` a 30gg; da `-1.02%` a `+0.98%` negli ultimi 14gg), mentre su **HYPE** il trend-following puro rimane superiore sui 30gg (`+4.39%`, Win Rate `85.7%`, Max DD `1.91%`).
+- **Configurazione:** Impostato `RANGE_MODE=n` in `hype.txt` e `RANGE_MODE=y` in `hyper_sol.txt`.
+- **Funzionamento Live (`botMacd.py` + `hl.py`):**
+  - Attiva `try_open_range_trade()` solo quando il bot è `FLAT` e il mercato 4h è in regime piatto (`not trend_bullish and not trend_bearish` oppure `ADX < 18.0`).
+  - Ingressi su Bande di Bollinger `(20, 2.0)` + `RSI` (`<= BB_lower` e `RSI < 35` per Long; `>= BB_upper` e `RSI > 65` per Short) con distanza minima dalla `SMA20` >= `0.8%`.
+  - Gestione dedicata `check_range_trade()` con Take Profit pieno al **100%** sulla `SMA20` (`BB_middle`) e Hard Stop a `1.8x ATR` (con eventuale ordine trigger nativo se `STOPLOSS=y` e `REAL=y`).
+  - Persistenza completa dei livelli `range_tp` e `range_sl` in `hl.py` (`save_trade_state` / `load_range_state`) per sopravvivere a riavvii o crash.
+
+
+
 
 
 
