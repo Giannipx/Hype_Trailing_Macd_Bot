@@ -363,6 +363,7 @@ def run_backtest(candles, trend_candles, symbol, hl_util,
     take_profit_hit = False
     range_trade_tp = None
     range_trade_sl = None
+    range_cooldown_until_idx = -1
 
     tf_sec = TF_SECONDS.get(timeframe, 300)
     max_buy_candles = max(1, int(round(trail_buy_timeout / tf_sec))) if trail_buy_timeout > 0 else 0
@@ -409,6 +410,7 @@ def run_backtest(candles, trend_candles, symbol, hl_util,
                             actual_px = min(candles[i][1], range_trade_sl) if candles[i][1] <= range_trade_sl else range_trade_sl
                             fee, pnl = wallet.sell(amt, actual_px)
                             trades.append({"idx": i, "time": candles[i][0], "type": "RANGE_SL", "price": actual_px, "sz": amt, "fee": fee, "pnl": pnl})
+                            range_cooldown_until_idx = i + 4
                             closed_range = True
                         break
                     elif p >= range_trade_tp:
@@ -426,6 +428,7 @@ def run_backtest(candles, trend_candles, symbol, hl_util,
                             actual_px = max(candles[i][1], range_trade_sl) if candles[i][1] >= range_trade_sl else range_trade_sl
                             fee, pnl = wallet.close_short(amt, actual_px)
                             trades.append({"idx": i, "time": candles[i][0], "type": "RANGE_SL", "price": actual_px, "sz": amt, "fee": fee, "pnl": pnl})
+                            range_cooldown_until_idx = i + 4
                             closed_range = True
                         break
                     elif p <= range_trade_tp:
@@ -572,13 +575,14 @@ def run_backtest(candles, trend_candles, symbol, hl_util,
         equity_curve.append((candles[i][0], wallet.equity(price)))
 
         # ---- MODALITA' RANGE / MEAN-REVERSION (Bollinger + RSI quando mercato piatto) ----
-        if range_mode and wallet.side == "FLAT" and wallet.cash_usd > 10:
-            trend_adx_val = _trend_info.get("adx") if _trend_info else None
-            is_range_regime = (not trend_bullish and not trend_bearish) or (trend_adx_val is not None and trend_adx_val < 18.0)
+        if (range_mode and wallet.side == "FLAT" and wallet.cash_usd > 10
+                and i >= range_cooldown_until_idx and previous_histogram is not None):
+            is_range_regime = (not trend_bullish and not trend_bearish)
             if is_range_regime:
                 closes_w = [c[4] for c in window]
                 bb_u, bb_m, bb_l = indicators.bollinger_bands(closes_w, period=20, num_std=2.0)
                 rsi_v = ind["rsi"]
+                hist_v = ind["histogram"]
                 equity = wallet.equity(price)
                 stop_dist = max(price * max_loss_pct, atr_value * 1.8)
                 coins = (equity * max_loss_pct) / stop_dist if stop_dist > 0 else 0

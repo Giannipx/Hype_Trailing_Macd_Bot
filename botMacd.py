@@ -95,6 +95,7 @@ class CryptoBot:
         self.range_mode = (str(range_mode).strip().lower() == "y")
         self.range_trade_tp = None
         self.range_trade_sl = None
+        self.range_cooldown_until = 0.0
         self.last_closes = []
         self.position_side = "FLAT"
         self.max_loss_pct = (
@@ -519,23 +520,26 @@ class CryptoBot:
         self.take_profit_hit = False
         self.range_trade_tp = None
         self.range_trade_sl = None
+        if "HARD STOP" in exit_reason:
+            tf_sec_map = {"1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "2h": 7200, "4h": 14400, "1d": 86400}
+            tf_sec = tf_sec_map.get(self.timeframe, 3600)
+            self.range_cooldown_until = time.time() + (4 * tf_sec)
         self.wallet_binance.save_trade_state(False, None, None, None)
         return True
 
     def try_open_range_trade(self):
         """Apre un trade Mean-Reversion (Bollinger 20,2 + RSI) quando il mercato
-        è in regime piatto (né bullish né bearish oppure ADX < 18)."""
+        è strettamente in regime piatto (né bullish né bearish)."""
         if not self.range_mode or self.position_side != "FLAT":
+            return False
+        if time.time() < getattr(self, "range_cooldown_until", 0.0):
             return False
         if not self.last_closes or self.last_rsi is None or self.atr is None:
             return False
         if self.stableCoin <= 10 or not self.can_open_buy():
             return False
 
-        is_range_regime = (
-            (not self.trend_bullish and not self.trend_bearish)
-            or (self.trend_adx is not None and self.trend_adx < 18.0)
-        )
+        is_range_regime = (not self.trend_bullish and not self.trend_bearish)
         if not is_range_regime:
             return False
 
